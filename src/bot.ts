@@ -1,3 +1,4 @@
+import type { Client } from 'discord.js';
 import {
   CommandInteraction,
   ChatInputCommandInteraction,
@@ -6,13 +7,18 @@ import {
   VoiceChannel,
   Interaction,
 } from 'discord.js';
-import type { VoiceConnection, AudioPlayer as AudioPlayerType } from '@discordjs/voice';
+import type {
+  VoiceConnection,
+  VoiceConnectionState,
+  AudioPlayer as AudioPlayerType,
+} from '@discordjs/voice';
 import {
   joinVoiceChannel,
   createAudioPlayer,
   createAudioResource,
   entersState,
   AudioPlayerStatus,
+  VoiceConnectionDisconnectReason,
   VoiceConnectionStatus,
   StreamType,
 } from '@discordjs/voice';
@@ -74,6 +80,8 @@ const opusBitrate = (process.env.OPUS_BITRATE || '192k').trim();
 const aacBitrate = (process.env.AAC_BITRATE || opusBitrate).trim();
 // Auto-disconnect after this long without confirmed playback (ms)
 const IDLE_DISCONNECT_MS = 1800000; // 30 minutes
+// Give up a new session if the voice connection does not work after this long (ms)
+const VOICE_JOIN_TIMEOUT_MS = 60000;
 
 // Filter options cannot be applied while copy-remuxing, so warn at startup if they are set.
 if (
@@ -243,10 +251,12 @@ function getOrCreateGuildState(guildId: string): GuildAudioState {
   return state;
 }
 
+// SIGKILL on purpose: once nobody reads its output, ffmpeg hangs in a write and
+// ignores SIGTERM. There is nothing to save, the output is a live stream.
 function killFfmpeg(state: GuildAudioState): void {
   if (state.ffmpegProcess) {
     try {
-      state.ffmpegProcess.kill();
+      state.ffmpegProcess.kill('SIGKILL');
     } catch {
       // already dead
     }
@@ -274,21 +284,30 @@ async function safeEditReply(interaction: CommandInteraction, content: string): 
 }
 
 // Wait until the stream ends (player goes Idle). A single overall timeout would cut off
-// healthy long-running streams, so instead wake up every 60s just to re-check the state.
+// healthy long-running streams, so instead wake up every 5s just to re-check the state.
 async function waitForPlaybackEnd(
   player: InstanceType<typeof AudioPlayerType>,
   isStale: () => boolean
 ): Promise<void> {
   for (;;) {
     try {
-      await entersState(player, AudioPlayerStatus.Idle, 60000);
+      await entersState(player, AudioPlayerStatus.Idle, 5000);
       return;
     } catch {
       if (isStale()) return; // session was superseded
       if (player.state.status === AudioPlayerStatus.Playing) continue; // still playing fine
-      return; // stuck in a state that is neither playing nor ended — let the caller retry
+      return; // auto-paused because the voice connection was lost — let the caller retry
     }
   }
+}
+
+// Close code 4014: the bot was kicked or moved, or the channel was deleted.
+function isKickOrMove(state: VoiceConnectionState): boolean {
+  return (
+    state.status === VoiceConnectionStatus.Disconnected &&
+    state.reason === VoiceConnectionDisconnectReason.WebSocketClose &&
+    state.closeCode === 4014
+  );
 }
 
 // Join a voice channel and attach the standard recovery handler.
@@ -301,7 +320,12 @@ function createVoiceConnection(vc: VoiceChannel, guildId: string) {
     guildId,
     adapterCreator: vc.guild.voiceAdapterCreator,
   });
-  connection.on(VoiceConnectionStatus.Disconnected, async () => {
+  // Without a listener an 'error' event would crash the whole process
+  connection.on('error', (err) => console.warn('voice connection error:', err.message));
+  connection.on(VoiceConnectionStatus.Disconnected, async (_, newState) => {
+    // After anything else (e.g. the gateway was away for a moment) waitForVoiceReady
+    // joins again
+    if (!isKickOrMove(newState)) return;
     try {
       await Promise.race([
         entersState(connection, VoiceConnectionStatus.Signalling, 5000),
@@ -316,6 +340,68 @@ function createVoiceConnection(vc: VoiceChannel, guildId: string) {
     }
   });
   return connection;
+}
+
+// Leave the channel and join again after a pause. Without the pause Discord cuts the
+// new connection off most of the time (5 of 6 tries). Until then state.connection stays
+// the destroyed one.
+async function rejoinVoice(
+  state: GuildAudioState,
+  vc: VoiceChannel,
+  guildId: string,
+  pauseMs: number,
+  isStale: () => boolean
+): Promise<void> {
+  try {
+    state.connection?.destroy();
+  } catch {
+    // already destroyed
+  }
+  await sleep(pauseMs);
+  if (!isStale()) state.connection = createVoiceConnection(vc, guildId);
+}
+
+// Wait until the voice connection really works, and join again while it does not.
+// Discord sometimes cuts a bot off during the handshake (close code 4006 or 1006), above
+// all when several bots enter a channel at the same moment. The library repeats its join
+// request, but Discord sends no new server details to a bot that is already in the
+// channel, so the connection would stay in Signalling forever. Only leaving and joining
+// again helps. Returns null if the session was stopped, the bot was kicked, the channel
+// is gone, or it still does not work at the time giveUpAt.
+export async function waitForVoiceReady(
+  state: GuildAudioState,
+  client: Client,
+  giveUpAt: number,
+  isStale: () => boolean
+): Promise<InstanceType<typeof VoiceConnection> | null> {
+  for (let attempt = 1; ; attempt++) {
+    const connection = state.connection;
+    const deadline = Date.now() + 10000;
+    for (;;) {
+      if (isStale() || !connection) return null;
+      const { status } = connection.state;
+      if (status === VoiceConnectionStatus.Ready) return connection;
+      if (status === VoiceConnectionStatus.Destroyed) return null;
+      // rejoinAttempts > 0: the connection was cut off, waiting longer is no use
+      const cutOff = status === VoiceConnectionStatus.Signalling && connection.rejoinAttempts > 0;
+      // Never join again after a kick: the Disconnected handler is about to decide
+      if (!isKickOrMove(connection.state) && (cutOff || Date.now() > deadline)) break;
+      await sleep(100);
+    }
+
+    const { channelId, guildId } = connection.joinConfig;
+    const channel = client.channels.cache.get(channelId ?? '');
+    const problem = `${state.streamKey}: voice connection stuck in ${connection.state.status}`;
+    if (channel?.type !== ChannelType.GuildVoice || Date.now() > giveUpAt) {
+      console.warn(`${problem}, giving up`);
+      connection.destroy();
+      return null;
+    }
+    console.warn(`${problem}, joining again (attempt ${attempt})`);
+    // The random part keeps several bots from colliding again
+    const pauseMs = Math.min(attempt, 30) * 1000 + Math.random() * 2000;
+    await rejoinVoice(state, channel, guildId, pauseMs, isStale);
+  }
 }
 
 // Stop every guild session and release all resources (used on process shutdown)
@@ -369,10 +455,14 @@ export async function playStream(
 
   if (!state.connection || !state.streamUrl || !state.streamKey) return;
 
+  const startedAt = Date.now();
   state.isPlaying = true;
   try {
     let first = true;
     let loopCount = 0;
+    // Nothing has played yet: one minute. Later: IDLE_DISCONNECT_MS after the last playback.
+    const giveUpAt = () =>
+      first ? startedAt + VOICE_JOIN_TIMEOUT_MS : state.lastActivityTime + IDLE_DISCONNECT_MS;
     while (true) {
       if (testOptions?.forceBreak) break;
       loopCount++;
@@ -394,7 +484,14 @@ export async function playStream(
         }
         break;
       }
-      if (isStale() || !state.connection) break;
+      const connection = await waitForVoiceReady(state, interaction.client, giveUpAt(), isStale);
+      if (!connection || isStale()) break;
+
+      // By default 5 missed frames (100 ms) end the playback, and gaps like that are normal
+      // while a live stream starts. A finished stream is noticed at once anyway.
+      const player = createAudioPlayer({ behaviors: { maxMissedFrames: 50 } });
+      player.on('error', (err) => console.warn(`${state.streamKey}: player error:`, err.message));
+      let retryDelayMs = resumeDelayMs;
 
       // Spawn FFmpeg and track the process for cleanup.
       // stderr is always consumed (an unread pipe would fill up and block
@@ -418,25 +515,28 @@ export async function playStream(
           );
         }
       });
+      // Without a listener a failed start (too many processes or files) would crash the bot
+      // for every guild; like this only this playback fails
+      ffmpeg.on('error', (err) => console.error('ffmpeg could not be started:', err.message));
       state.ffmpegProcess = ffmpeg;
 
-      const resource = createAudioResource(ffmpeg.stdout!, {
-        inputType: useExternalOpus ? StreamType.OggOpus : undefined,
-      });
-      const player = createAudioPlayer();
-      player.play(resource);
-      state.player = player;
-      state.connection.subscribe(player);
-
-      if (first) {
-        if (isResync) {
-          console.log(`${state.streamKey} is resyncing...`);
-        } else {
-          console.log(`${state.streamKey} is playing!`);
-        }
-      }
-
+      // From here on ffmpeg is running, so everything else belongs into this try
       try {
+        const resource = createAudioResource(ffmpeg.stdout!, {
+          inputType: useExternalOpus ? StreamType.OggOpus : undefined,
+        });
+        player.play(resource);
+        state.player = player;
+        connection.subscribe(player);
+
+        if (first) {
+          if (isResync) {
+            console.log(`${state.streamKey} is resyncing...`);
+          } else {
+            console.log(`${state.streamKey} is playing!`);
+          }
+        }
+
         // Wait for Playing state (start)
         await entersState(player, AudioPlayerStatus.Playing, 10000);
 
@@ -459,15 +559,19 @@ export async function playStream(
         }
         // Wait for the stream to end (no overall cap — a healthy stream may play for hours)
         await waitForPlaybackEnd(player, isStale);
-        state.lastActivityTime = Date.now(); // it was playing until just now
-        if (!isStale()) console.log(`${state.streamKey} is stopped!`);
+        if (!isStale()) {
+          state.lastActivityTime = Date.now(); // it was playing until just now
+          console.log(`${state.streamKey} is stopped!`);
+        }
       } catch (error) {
         if (!isStale()) {
-          console.error('playStream error:', error);
-          console.error('Player state:', player.state);
-          console.error('Connection state:', state.connection?.state);
+          console.error(
+            `playStream error (player ${player.state.status}, voice ${connection.state.status}):`,
+            error
+          );
         }
-        if (first) {
+        // Without a voice connection it is not the stream's fault: join and try again
+        if (first && !isStale() && connection.state.status === VoiceConnectionStatus.Ready) {
           await safeEditReply(
             interaction,
             `Failed to play stream: ${error instanceof Error ? error.message : 'Unknown error'}`
@@ -485,17 +589,18 @@ export async function playStream(
           }
           return;
         }
-        if (resumeDelayMs > 0) await sleep(resumeDelayMs);
+        retryDelayMs *= 2;
         // continue loop for retry
       } finally {
-        // Make sure the ffmpeg spawned by this iteration is gone
-        // (prevents piling up processes across retries)
+        // Make sure the ffmpeg and the player of this iteration are gone before the pause
+        // (prevents piling up processes across retries, see killFfmpeg)
         try {
-          ffmpeg.kill();
+          ffmpeg.kill('SIGKILL');
         } catch {
           // already dead
         }
         if (state.ffmpegProcess === ffmpeg) state.ffmpegProcess = null;
+        player.stop(true);
       }
 
       // Exit if this session was replaced by /stop, /resync or a stream switch
@@ -503,10 +608,10 @@ export async function playStream(
       if (!state.connection || state.connection.state.status === VoiceConnectionStatus.Destroyed) {
         break;
       }
-      // Auto-disconnect after IDLE_DISCONNECT_MS without confirmed playback.
+      // Auto-disconnect after too long without confirmed playback.
       // (lastActivityTime is only updated on successful playback, so a healthy
       // long-running stream never reaches this point.)
-      if (Date.now() - state.lastActivityTime > IDLE_DISCONNECT_MS) {
+      if (Date.now() > giveUpAt()) {
         console.log(`${state.streamKey} is autodestroyed!`);
         state.connection.destroy();
         state.connection = null;
@@ -515,7 +620,14 @@ export async function playStream(
       }
 
       console.log(`${state.streamKey} is autoresuming...`);
-      if (resumeDelayMs > 0) await sleep(resumeDelayMs);
+      if (retryDelayMs > 0) await sleep(retryDelayMs);
+    }
+    // Nothing has played, and the command has no answer yet
+    if (first) {
+      await safeEditReply(
+        interaction,
+        isStale() ? 'Cancelled.' : 'Failed to join the voice channel.'
+      );
     }
   } finally {
     // Only clear the flag if this session is still the latest one
@@ -611,13 +723,19 @@ export async function handleResyncCommand(interaction: ChatInputCommandInteracti
     return;
   }
 
-  // Fully stop the current session before recreating the connection
+  // Fully stop the current session before recreating the connection. The new epoch ends
+  // the running playStream loop and tells whether something else (stop, play, another
+  // resync) took over during the pause.
+  const epoch = (state.epoch ?? 0) + 1;
+  state.epoch = epoch;
+  const isStale = () => state.epoch !== epoch;
   killFfmpeg(state);
   stopPlayer(state);
-  if (state.connection) {
-    state.connection.destroy();
+  await rejoinVoice(state, vc, guildId, state.connection ? 1000 : 0, isStale);
+  if (isStale()) {
+    await interaction.editReply('Cancelled.');
+    return;
   }
-  state.connection = createVoiceConnection(vc, guildId);
   state.streamKey = streamKey;
   state.streamUrl = `${RTSP_SERVER_URL}/${streamKey}`;
   startPlayStream(state, interaction, true);
@@ -642,7 +760,11 @@ export async function handleStopCommand(interaction: ChatInputCommandInteraction
   const hadConnection = !!state.connection;
   if (state.connection) {
     const destroyedKey = state.streamKey;
-    state.connection.destroy();
+    try {
+      state.connection.destroy();
+    } catch {
+      // already destroyed (kicked, or in the pause before joining again)
+    }
     if (!isTestEnv) console.log(`${destroyedKey} is destroyed!`);
   }
   // Reset state in place so that any stale references also observe the reset

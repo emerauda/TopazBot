@@ -93,7 +93,7 @@ If you cannot install one of the options, try installing another.
 
 **discord.js (npm install)**
 
-- `discord.js`: ^14.26.5
+- `discord.js`: ^14.29.0
 
 **@discordjs/voice (npm install):**
 
@@ -101,7 +101,7 @@ If you cannot install one of the options, try installing another.
 
 **@discordjs/opus (npm install):**
 
-- `@discordjs/opus`: "^0.10.0"
+- `@discordjs/opus`: "^0.11.0"
 
 **DAVE Encryption (npm install):**
 
@@ -109,11 +109,11 @@ If you cannot install one of the options, try installing another.
 
 **Encryption Libraries (npm install):**
 
-- `sodium-native`: ^5.1.0
+- `sodium-native`: ^5.3.0
 
 **Opus Libraries (npm install):**
 
-- `@discordjs/opus`: ^0.10.0
+- `@discordjs/opus`: ^0.11.0
 
 **FFmpeg:**
 
@@ -217,6 +217,7 @@ TopazBot supports the following slash commands.
 ### 🎚️ Playback Behavior
 
 - **Auto-resume**: If the stream is interrupted (e.g. the streamer restarts), the bot keeps the connection and resumes playback automatically when the stream comes back.
+- **Voice recovery**: If Discord cuts the voice connection off, the bot leaves and joins the channel again by itself. After a kick it stays out.
 - **Auto-disconnect**: If no playback succeeds for 30 minutes (e.g. the streamer never comes back), the bot leaves the voice channel automatically. Healthy long-running streams are never cut off.
 - **Stream switching**: Running `/play` with a different stream key while playing switches to the new stream.
 - **Failure handling**: If the first playback attempt fails, the bot reports the error and leaves the voice channel.
@@ -262,13 +263,13 @@ graph TD
 | :------------------- | :--------------- | :------- |
 | **Language**         | TypeScript       | ^6.0.3   |
 | **Runtime**          | Node.js          | >=22.x   |
-| **Framework**        | discord.js       | ^14.26.5 |
+| **Framework**        | discord.js       | ^14.29.0 |
 | **Audio Processing** | @discordjs/voice | ^0.19.2  |
 | **DAVE Encryption**  | @snazzah/davey   | ^0.1.12  |
 | **Media Processing** | FFmpeg           | -        |
 | **RTSP Server**      | TopazChat        | -        |
-| **Opus Library**     | @discordjs/opus  | ^0.10.0  |
-| **Encryption**       | sodium-native    | ^5.1.0   |
+| **Opus Library**     | @discordjs/opus  | ^0.11.0  |
+| **Encryption**       | sodium-native    | ^5.3.0   |
 | **Package Manager**  | npm              | >=10     |
 | **Testing**          | Jest             | ^30.4.2  |
 | **Linter**           | ESLint           | ^10.7.0  |

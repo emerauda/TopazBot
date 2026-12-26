@@ -93,7 +93,7 @@ TopazBotを導入するには、2つの方法があります。
 
 **discord.js (npm install)**
 
-- `discord.js`: ^14.26.5
+- `discord.js`: ^14.29.0
 
 **@discordjs/voice (npm install):**
 
@@ -101,7 +101,7 @@ TopazBotを導入するには、2つの方法があります。
 
 **@discordjs/opus (npm install):**
 
-- `@discordjs/opus`: "^0.10.0"
+- `@discordjs/opus`: "^0.11.0"
 
 **DAVE暗号化 (npm install):**
 
@@ -109,11 +109,11 @@ TopazBotを導入するには、2つの方法があります。
 
 **Encryption Libraries (npm install):**
 
-- `sodium-native`: ^5.1.0
+- `sodium-native`: ^5.3.0
 
 **Opus Libraries (npm install):**
 
-- `@discordjs/opus`: ^0.10.0
+- `@discordjs/opus`: ^0.11.0
 
 **FFmpeg:**
 
@@ -218,6 +218,7 @@ TopazBotは以下のスラッシュコマンドに対応しています。
 ### 🎚️ 再生の挙動
 
 - **自動再開**: 配信が中断しても（配信者の再起動など）、ボットは接続を維持し、ストリーム復帰時に自動で再生を再開します。
+- **ボイス接続の復帰**: Discord側でボイス接続が切られたときは、自動で入り直します。キックされたときは戻りません。
 - **自動切断**: 再生が30分間成功しない場合（配信者が戻らない等）、自動でボイスチャンネルから退出します。正常に再生が続いている限り切断されることはありません。
 - **ストリーム切替**: 再生中に別のストリームキーで `/play` を実行すると、新しいストリームに切り替わります。
 - **失敗時の挙動**: 初回の再生に失敗した場合は、エラーを報告してボイスチャンネルから退出します。
@@ -261,13 +262,13 @@ graph TD
 | :----------------- | :--------------- | :--------- |
 | **言語**           | TypeScript       | ^6.0.3     |
 | **ランタイム**     | Node.js          | >=22.x     |
-| **フレームワーク** | discord.js       | ^14.26.5   |
+| **フレームワーク** | discord.js       | ^14.29.0   |
 | **音声処理**       | @discordjs/voice | ^0.19.2    |
 | **DAVE暗号化**     | @snazzah/davey   | ^0.1.12    |
 | **メディア処理**   | FFmpeg           | -          |
 | **RTSPサーバー**   | TopazChat        | -          |
-| **Opusライブラリ** | @discordjs/opus  | ^0.10.0    |
-| **暗号化**         | sodium-native    | ^5.1.0     |
+| **Opusライブラリ** | @discordjs/opus  | ^0.11.0    |
+| **暗号化**         | sodium-native    | ^5.3.0     |
 | **パッケージ管理** | npm              | >=10       |
 | **テスト**         | Jest             | ^30.4.2    |
 | **リンター**       | ESLint           | ^10.7.0    |

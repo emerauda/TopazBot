@@ -7,6 +7,7 @@ import {
   guildAudioStates,
   playStream,
   shutdownAllGuilds,
+  waitForVoiceReady,
 } from '../src/bot';
 import type { GuildAudioState } from '../src/bot';
 import { joinVoiceChannel, VoiceConnectionStatus, AudioPlayerStatus } from '@discordjs/voice';
@@ -821,6 +822,175 @@ describe('bot.ts', () => {
 
       // Each session takes ownership by bumping the epoch
       expect(mockState.epoch).toBe(firstEpoch + 1);
+    });
+  });
+
+  describe('voice connection recovery', () => {
+    const vc = { id: 'vc', type: 2, guild: { id: 'g', voiceAdapterCreator: jest.fn() } };
+    const makeClient = (channels = [vc]) =>
+      ({ channels: { cache: new Map(channels.map((c) => [c.id, c])) } }) as any;
+    // Behaves like a real connection: destroying it twice throws
+    const makeConnection = (state: object, rejoinAttempts = 0) => {
+      const connection: any = {
+        state,
+        rejoinAttempts,
+        joinConfig: { channelId: 'vc', guildId: 'g' },
+        on: jest.fn(),
+        subscribe: jest.fn(),
+        destroy: jest.fn(() => {
+          if (connection.state.status === VoiceConnectionStatus.Destroyed) {
+            throw new Error('already destroyed');
+          }
+          connection.state = { status: VoiceConnectionStatus.Destroyed };
+        }),
+      };
+      return connection;
+    };
+    const makeState = (connection: any): GuildAudioState => ({
+      connection,
+      player: null,
+      streamKey: 'key',
+      streamUrl: 'rtsp://topaz.chat/live/key',
+      lastActivityTime: Date.now(),
+      isPlaying: true,
+      epoch: 1,
+    });
+    const kicked = { status: VoiceConnectionStatus.Disconnected, reason: 0, closeCode: 4014 };
+    const inOneMinute = () => Date.now() + 60000;
+
+    beforeEach(() => {
+      jest.useFakeTimers();
+      jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    });
+    afterEach(() => {
+      jest.useRealTimers();
+      jest.restoreAllMocks();
+    });
+
+    it('returns the connection once it is ready', async () => {
+      const connection = makeConnection({ status: VoiceConnectionStatus.Connecting });
+      const waiting = waitForVoiceReady(
+        makeState(connection),
+        makeClient(),
+        inOneMinute(),
+        () => false
+      );
+      await jest.advanceTimersByTimeAsync(3000);
+      connection.state = { status: VoiceConnectionStatus.Ready };
+      await jest.advanceTimersByTimeAsync(200);
+
+      expect(await waiting).toBe(connection);
+      expect(connection.destroy).not.toHaveBeenCalled();
+    });
+
+    it('leaves, pauses and joins again when the connection was cut off', async () => {
+      const cutOff = makeConnection({ status: VoiceConnectionStatus.Signalling }, 1);
+      const ready = makeConnection({ status: VoiceConnectionStatus.Ready });
+      mockJoinVoiceChannel.mockReturnValue(ready);
+      const state = makeState(cutOff);
+      const waiting = waitForVoiceReady(state, makeClient(), inOneMinute(), () => false);
+      await jest.advanceTimersByTimeAsync(900);
+
+      expect(cutOff.destroy).toHaveBeenCalledTimes(1);
+      expect(mockJoinVoiceChannel).not.toHaveBeenCalled(); // still in the pause
+      await jest.advanceTimersByTimeAsync(2500);
+      expect(await waiting).toBe(ready);
+      expect(state.connection).toBe(ready);
+      expect(mockJoinVoiceChannel).toHaveBeenCalledWith(
+        expect.objectContaining({ channelId: 'vc', guildId: 'g' })
+      );
+    });
+
+    it('never joins again after a kick', async () => {
+      const connection = makeConnection(kicked);
+      const waiting = waitForVoiceReady(
+        makeState(connection),
+        makeClient(),
+        inOneMinute(),
+        () => false
+      );
+      await jest.advanceTimersByTimeAsync(15000); // longer than the usual limit
+      expect(connection.destroy).not.toHaveBeenCalled(); // left to the Disconnected handler
+      connection.destroy();
+      await jest.advanceTimersByTimeAsync(200);
+
+      expect(await waiting).toBeNull();
+      expect(mockJoinVoiceChannel).not.toHaveBeenCalled();
+    });
+
+    it('destroys the connection when the channel is gone', async () => {
+      const connection = makeConnection({ status: VoiceConnectionStatus.Signalling }, 1);
+      const result = await waitForVoiceReady(
+        makeState(connection),
+        makeClient([]),
+        inOneMinute(),
+        () => false
+      );
+
+      expect(result).toBeNull();
+      expect(connection.destroy).toHaveBeenCalledTimes(1);
+      expect(mockJoinVoiceChannel).not.toHaveBeenCalled();
+    });
+
+    it('gives up at the time limit and leaves the channel', async () => {
+      const made: any[] = [];
+      mockJoinVoiceChannel.mockImplementation(() => {
+        made.push(makeConnection({ status: VoiceConnectionStatus.Signalling }, 1));
+        return made[made.length - 1];
+      });
+      const state = makeState(makeConnection({ status: VoiceConnectionStatus.Signalling }, 1));
+      const waiting = waitForVoiceReady(state, makeClient(), inOneMinute(), () => false);
+      await jest.advanceTimersByTimeAsync(90000);
+
+      expect(await waiting).toBeNull();
+      expect(made.length).toBeGreaterThan(3);
+      expect(state.connection?.state.status).toBe(VoiceConnectionStatus.Destroyed);
+    });
+
+    it('does not join again if the session was stopped during the pause', async () => {
+      const connection = makeConnection({ status: VoiceConnectionStatus.Signalling }, 1);
+      let stale = false;
+      const waiting = waitForVoiceReady(
+        makeState(connection),
+        makeClient(),
+        inOneMinute(),
+        () => stale
+      );
+      await jest.advanceTimersByTimeAsync(500);
+      stale = true;
+      await jest.advanceTimersByTimeAsync(5000);
+
+      expect(await waiting).toBeNull();
+      expect(mockJoinVoiceChannel).not.toHaveBeenCalled();
+    });
+
+    it('pauses between leaving and joining on /resync, and /stop cancels it', async () => {
+      const interaction = createMockInteraction();
+      const connection = makeConnection({ status: VoiceConnectionStatus.Ready });
+      guildAudioStates.set('mock-guild-id', makeState(connection));
+      const resync = handleResyncCommand(interaction);
+      await jest.advanceTimersByTimeAsync(500);
+
+      expect(connection.destroy).toHaveBeenCalledTimes(1);
+      expect(mockJoinVoiceChannel).not.toHaveBeenCalled();
+      const stop = createMockInteraction();
+      await handleStopCommand(stop); // the connection is destroyed already
+      expect(stop.editReply).toHaveBeenCalledWith('Destroyed.');
+      await jest.advanceTimersByTimeAsync(1000);
+      await resync;
+      expect(interaction.editReply).toHaveBeenCalledWith('Cancelled.');
+      expect(mockJoinVoiceChannel).not.toHaveBeenCalled();
+    });
+
+    it('can /resync after a kick', async () => {
+      const connection = makeConnection({ status: VoiceConnectionStatus.Destroyed });
+      guildAudioStates.set('mock-guild-id', { ...makeState(connection), isPlaying: false });
+      mockJoinVoiceChannel.mockReturnValue(makeConnection({ status: VoiceConnectionStatus.Ready }));
+      const resync = handleResyncCommand(createMockInteraction());
+      await jest.advanceTimersByTimeAsync(1100);
+      await resync;
+
+      expect(mockJoinVoiceChannel).toHaveBeenCalledTimes(1);
     });
   });
 

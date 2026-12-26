@@ -15,11 +15,11 @@ TopazBot is a Discord bot that relays RTSP audio streams from TopazChat to Disco
 |---|---|
 | Node.js | 22.x (.nvmrc: v22.17.0) |
 | TypeScript | ^6.0.3 (ES2020 / CommonJS) |
-| discord.js | ^14.26.5 |
+| discord.js | ^14.29.0 |
 | @discordjs/voice | ^0.19.2 (Voice Gateway v8) |
-| @discordjs/opus | ^0.10.0 |
+| @discordjs/opus | ^0.11.0 |
 | @snazzah/davey | ^0.1.12 (DAVE encryption) |
-| sodium-native | ^5.1.0 |
+| sodium-native | ^5.3.0 |
 | FFmpeg | system-installed (libopus required) |
 | Jest | ^30.4.2 (ts-jest) |
 | ESLint | ^10.7.0 (flat config) |
@@ -50,6 +50,10 @@ test/
 - ffmpeg is spawned with `-nostats`; stderr is always consumed (scanned for the copy-mode
   failure marker, logged when `DEBUG_FFMPEG=1`) — an unread
   stderr pipe would fill up and block ffmpeg (64KB pipe buffer)
+- ffmpeg is killed with SIGKILL: once nobody reads stdout it hangs in a write and ignores
+  SIGTERM. Everything after `spawn()` belongs into the `try` whose `finally` kills it
+- The player tolerates gaps of up to 1s (`maxMissedFrames: 50`); the library default of
+  100ms ends the playback at the usual jitter of a starting live stream
 
 ### Environment Variables (see .env.example)
 - `DISCORD_TOKEN` — Bot token (required)
@@ -81,6 +85,11 @@ test/
 - `playStream()` is always started via the internal `startPlayStream()` (catches rejections)
 - Connections are created via `createVoiceConnection()`, which attaches the standard
   Disconnected recovery handler (5s grace for channel moves, destroy on real kick)
+- `waitForVoiceReady()` runs before every playback attempt and joins again (leave, pause,
+  join) until the connection is Ready. It gives up after 1 min for a new session, later
+  after the 30 min above, and never joins again after a kick (close code 4014). Never play
+  into a connection without it: the player goes AutoPaused, silently, and ffmpeg hangs
+- Always pause between leaving and joining the same channel (`rejoinVoice()`)
 - `shutdownAllGuilds()` stops all sessions; `index.ts` wires it to SIGINT/SIGTERM so
   PM2 restarts never leave orphan ffmpeg processes or voice connections
 - If the first playback attempt fails, the bot replies with the error and leaves the
@@ -113,6 +122,9 @@ cover tests and config files for linting/type-checking.
 
 ## Common Issues
 
+### Stuck in Signalling
+Discord sometimes closes the voice handshake (4006/1006), above all when several bots join a channel at the same moment. @discordjs/voice repeats the join request, but Discord sends no new VOICE_SERVER_UPDATE to a bot that is already in the channel, so neither that nor `connection.rejoin()` ever recovers. Only leaving and joining again does (`waitForVoiceReady()`).
+
 ### Voice Gateway v8
 `@discordjs/voice` must be >= 0.19.0 to support Discord's Voice Gateway v8. Older versions cause `signalling → connecting → signalling` infinite loop.
 
@@ -120,7 +132,7 @@ cover tests and config files for linting/type-checking.
 FFmpeg must have `libopus` encoder. Verify: `ffmpeg -encoders 2>/dev/null | grep libopus`
 
 ### DAVE Encryption
-Discord requires DAVE (Discord Audio Video Encryption). `@snazzah/davey` ^0.1.12 provides this.
+Discord requires DAVE (Discord Audio Video Encryption). `@snazzah/davey` ^0.1.12 provides this. Keep it at 0.1.x while @discordjs/voice is 0.19.x: 0.2 changed the API that @discordjs/voice calls.
 
 ## Coding Conventions
 
