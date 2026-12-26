@@ -71,7 +71,7 @@ try installing another.
 
 **@discordjs/opus (npm install):**
 
-- `@discordjs/opus`: "^0.10.0"
+- `@discordjs/opus`: "^0.11.0"
 
 
 **DAVE Encryption (npm install):**
@@ -80,11 +80,11 @@ try installing another.
 
 **Encryption Libraries (npm install):**
 
-- `sodium-native`: ^5.1.0
+- `sodium-native`: ^5.3.0
 
 **Opus Libraries (npm install):**
 
-- `@discordjs/opus`: ^0.10.0
+- `@discordjs/opus`: ^0.11.0
 
 **FFmpeg:**
 
@@ -153,9 +153,12 @@ $ /stop{NUMBER}
 | `RTSP_SERVER_URL` | No | RTSP base URL (default: `rtsp://topaz.chat/live`) |
 | `LOW_LATENCY` | No | Low latency mode, enabled by default (`1`); set `0` to disable |
 
-The bot auto-joins `TARGET_VOICE_CHANNEL_ID` when a user enters it and leaves
-automatically when the channel becomes empty. Playback auto-resumes while the
-stream is interrupted, and the bot cleans up all FFmpeg processes and voice
+The bot auto-joins `TARGET_VOICE_CHANNEL_ID` when a user enters it, or on startup
+if somebody is there already, and leaves automatically when the channel becomes
+empty. After `/stop` it stays out until the next user enters. Playback
+auto-resumes while the stream is interrupted, and the bot joins the channel again
+by itself if Discord cuts the voice connection off, which happens when several
+bots join at the same moment. The bot cleans up all FFmpeg processes and voice
 connections on shutdown (SIGINT/SIGTERM, e.g. `pm2 stop`/`pm2 restart`).
 
 ## Code structure

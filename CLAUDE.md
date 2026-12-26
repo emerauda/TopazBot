@@ -57,16 +57,33 @@ node register.js [guildId]   # register slash commands
   resync and the empty-channel auto-leave actually terminate playback.
 - **FFmpeg lifecycle**: the per-iteration process is killed in a `finally`
   block; stderr is consumed continuously and progress is suppressed with
-  `-nostats` so the pipe buffer can never stall ffmpeg.
+  `-nostats` so the pipe buffer can never stall ffmpeg. It is killed with SIGKILL:
+  once nobody reads stdout, ffmpeg hangs in a write and ignores SIGTERM.
 - **Auto-resume**: playback failures retry every 10s while the connection is alive.
-- **Auto join/leave**: `voiceStateUpdate` watches `TARGET_VOICE_CHANNEL_ID`.
+  The player tolerates gaps of up to 1s (`maxMissedFrames: 50`); the library default
+  of 100ms ends the playback at the usual jitter of a starting live stream.
+- **Voice readiness**: `waitForVoiceReady()` runs before every playback attempt and
+  joins again (leave, wait, join) until the connection is Ready. Never play into a
+  connection without it: the player goes AutoPaused, silently, and ffmpeg hangs.
+- **Auto join/leave**: `voiceStateUpdate` watches `TARGET_VOICE_CHANNEL_ID`;
+  `clientReady` and `guildAvailable` join if somebody is in there already (daily PM2
+  restart, outage). All go through `autoJoin()`; only `state.isPlaying` keeps the bot
+  out, not other bots in the channel (several bots serve the same one).
 - **Disconnect recovery**: connections get the standard Disconnected handler
-  (5s grace for channel moves, destroy on real kicks → the loop exits).
+  (5s grace for channel moves, destroy on real kicks → the loop exits). Other
+  disconnect reasons are left to `waitForVoiceReady()`.
 - **Graceful shutdown**: SIGINT/SIGTERM stop all guild sessions before exit, so
   PM2 restarts never leave orphan ffmpeg processes or voice connections.
 
 ## Common Issues
 
+- **Stuck in Signalling**: when several bots join a channel at the same moment,
+  Discord closes some of the voice handshakes (4006/1006). @discordjs/voice repeats
+  the join request, but Discord sends no new VOICE_SERVER_UPDATE to a bot that is
+  already in the channel, so neither that nor `connection.rejoin()` ever recovers.
+  Only leaving and joining again does (`waitForVoiceReady()`).
+- **Keep `@snazzah/davey` at 0.1.x** while @discordjs/voice is 0.19.x: 0.2 changed
+  the API that @discordjs/voice calls.
 - **Voice Gateway version**: Discord requires Voice Gateway v8 — `@discordjs/voice`
   must be `^0.19.2` or newer (older versions fail with a
   `connecting → signalling` loop).

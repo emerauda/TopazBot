@@ -63,7 +63,7 @@ TopazChatのすべてのスポンサーは、SPONSORS.txtに記載されてい�
 
 **@discordjs/opus (npm install):**
 
-- `@discordjs/opus`: "^0.10.0"
+- `@discordjs/opus`: "^0.11.0"
 
 
 **DAVE暗号化 (npm install):**
@@ -72,11 +72,11 @@ TopazChatのすべてのスポンサーは、SPONSORS.txtに記載されてい�
 
 **Encryption Libraries (npm install):**
 
-- `sodium-native`: ^5.1.0
+- `sodium-native`: ^5.3.0
 
 **Opus Libraries (npm install):**
 
-- `@discordjs/opus`: ^0.10.0
+- `@discordjs/opus`: ^0.11.0
 
 **FFmpeg:**
 
@@ -143,7 +143,7 @@ $ /stop{NUMBER}
 | `RTSP_SERVER_URL` | No | RTSPベースURL（既定: `rtsp://topaz.chat/live`） |
 | `LOW_LATENCY` | No | 低遅延モード。既定で有効（`1`）。`0` で無効化 |
 
-`TARGET_VOICE_CHANNEL_ID` にユーザーが入ると自動参加し、チャンネルが無人になると自動退出します。配信が中断している間は自動で再開を試み、SIGINT/SIGTERM（`pm2 stop`/`pm2 restart` など）では FFmpeg プロセスと接続をすべて後始末してから終了します。
+`TARGET_VOICE_CHANNEL_ID` にユーザーが入ると自動参加し（起動時にすでに人がいる場合も参加します）、チャンネルが無人になると自動退出します。`/stop` で止めたあとは、次のユーザーが入るまで戻りません。配信が中断している間は自動で再開を試み、Discord側でボイス接続が切られたとき（複数のボットが同時に入室すると起こります）は自動で入り直します。SIGINT/SIGTERM（`pm2 stop`/`pm2 restart` など）では FFmpeg プロセスと接続をすべて後始末してから終了します。
 
 ## コード構成
 このボットのコードはTopazChat向けに最適化されていますが、`RTSP_SERVER_URL` 環境変数で他のRTSPサーバーにも接続できます。
